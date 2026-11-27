@@ -8,6 +8,25 @@ internal sealed class StartupVmOption
     public string Name { get; set; } = "";
     public bool Enabled { get; set; }
 }
+internal static class AutoConnectTargetIdentity
+{
+    internal static string QueryPredicate(StartupVmOption vm)
+    {
+        if (!string.IsNullOrWhiteSpace(vm.Id))
+        {
+            if (!Guid.TryParse(vm.Id, out var id) || id == Guid.Empty)
+                throw new ArgumentException("自动连接配置中的虚拟机 ID 无效。");
+            return $"Name = '{id:D}'";
+        }
+        string escaped = vm.Name.Replace("\\", "\\\\").Replace("'", "\\'");
+        return $"ElementName = '{escaped}'";
+    }
+
+    internal static StartupVmOption Bind(StartupVmOption vm, string id, string name) => new()
+    {
+        Id = Guid.Parse(id).ToString("D"), Name = name, Enabled = vm.Enabled
+    };
+}
 internal sealed class AutoConnectOptions
 {
     public bool Enabled { get; set; }
@@ -101,6 +120,40 @@ internal sealed class AutoConnectOptions
         if (item == null) { item = new StartupVmOption(); VirtualMachines.Add(item); }
         item.Id = id.ToString(); item.Name = name; item.Enabled = enabled;
         Enabled = VirtualMachines.Any(v => v.Enabled);
+    }
+    // Call only after a successful Hyper-V query proves this target is absent.
+    // A same-name replacement with a new ID must retain its own settings.
+    internal bool RemoveMissingTarget(StartupVmOption missing)
+    {
+        if (VirtualMachines == null)
+        {
+            if (!string.IsNullOrWhiteSpace(missing.Id) || !Enabled
+                || !string.Equals(VmName, missing.Name, StringComparison.OrdinalIgnoreCase)) return false;
+            VirtualMachines = [];
+            Enabled = false;
+            VmName = "";
+            return true;
+        }
+        bool Match(StartupVmOption item) => !string.IsNullOrWhiteSpace(missing.Id)
+            ? Guid.TryParse(missing.Id, out var id) && Guid.TryParse(item.Id, out var savedId) && id == savedId
+            : string.IsNullOrWhiteSpace(item.Id) && string.Equals(item.Name, missing.Name, StringComparison.OrdinalIgnoreCase);
+        if (VirtualMachines.RemoveAll(item => Match(item)) == 0) return false;
+        Enabled = VirtualMachines.Any(v => v.Enabled);
+        if (string.Equals(VmName, missing.Name, StringComparison.OrdinalIgnoreCase)
+            && !VirtualMachines.Any(v => string.Equals(v.Name, VmName, StringComparison.OrdinalIgnoreCase))) VmName = "";
+        return true;
+    }
+    internal static void ForgetMissingTarget(StartupVmOption missing)
+    {
+        try
+        {
+            // Reload so pruning one stale target does not overwrite later user choices.
+            var current = Load();
+            if (!current.RemoveMissingTarget(missing)) return;
+            current.Save();
+            AutoConnectLog.Write($"Removed missing VM from automatic connections: {missing.Name}; {missing.Id}");
+        }
+        catch (Exception ex) { AutoConnectLog.Write("Could not remove missing automatic connection: " + ex.Message); }
     }
     public void Save()
     {

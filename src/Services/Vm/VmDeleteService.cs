@@ -88,6 +88,7 @@ public static class VmDeleteService
             var destroy = await DestroyAsync(vmName);
             if (!destroy.Success) return destroy;
             destroyed = true;
+            AutoConnectOptions.ForgetMissingTarget(new StartupVmOption { Id = vmId.ToString("D"), Name = vmName });
 
             await RestoreConfigurationPackageAsync(
                 recoveryPackage,
@@ -142,6 +143,7 @@ public static class VmDeleteService
             if (!off.Success) return off;
             var destroy = await DestroyAsync(vmName);
             if (!destroy.Success) return destroy;   // 删除失败就不动文件（VM 仍在用着盘）
+            AutoConnectOptions.ForgetMissingTarget(new StartupVmOption { Id = vmId.ToString("D"), Name = vmName });
 
             foreach (string diskPath in targets.DiskFiles)
                 await TryDeleteFileAsync(diskPath);

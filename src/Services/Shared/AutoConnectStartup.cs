@@ -21,8 +21,7 @@ internal static class AutoConnectStartup
 
     private static VmStatus? Query(StartupVmOption vm)
     {
-        string escaped = vm.Name.Replace("\\", "\\\\").Replace("'", "\\'");
-        string predicate = Guid.TryParse(vm.Id, out var id) ? $"Name = '{id}'" : $"ElementName = '{escaped}'";
+        string predicate = AutoConnectTargetIdentity.QueryPredicate(vm);
         using var searcher = new ManagementObjectSearcher(
             new ManagementScope(@"\\.\root\virtualization\v2"),
             new ObjectQuery($"SELECT Name, ElementName, EnabledState, EnhancedSessionModeState FROM Msvm_ComputerSystem WHERE {predicate}"),
@@ -100,39 +99,49 @@ internal static class AutoConnectStartup
                 VmStatus? status = null;
                 bool startRequested = false;
                 bool skippedByHostPolicy = false;
+                bool missingVm = false;
+                var lookupTarget = target;
                 double? runningSince = null;
                 while (timeout.Elapsed < TimeSpan.FromMinutes(5))
                 {
-                    status = await Task.Run(() => Query(target));
-                    if (status != null)
+                    status = await Task.Run(() => Query(lookupTarget));
+                    if (status == null)
                     {
-                        name = status.Name;
-                        if ((status.State is 3 or 6 or 32769 or 32779 or 32783) && !startRequested)
-                        {
-                            if (!await HostStartupPolicyService.GetAllowedAsync())
-                            {
-                                skippedByHostPolicy = true;
-                                Log("Host startup policy blocks automatic start; skipping the stopped/saved VM.");
-                                break;
-                            }
-                            startRequested = true;
-                            Log("VM is off/saved; requesting a normal start.");
-                            var result = await VmPowerService.ExecuteControlActionAsync(name, "Start");
-                            if (!result.Success) throw new InvalidOperationException(result.Error);
-                        }
-                        if (status.State == 2)
-                        {
-                            runningSince ??= timeout.Elapsed.TotalSeconds;
-                            // Prefer guest enhanced-session readiness, but keep basic console usable
-                            // when the guest does not support enhanced sessions.
-                            if (status.Enhanced == 2 || timeout.Elapsed.TotalSeconds - runningSince.Value >= 60)
-                                break;
-                        }
-                        else runningSince = null;
+                        Log($"VM no longer exists; skipping automatic connection: {name}; {lookupTarget.Id}");
+                        if (flag >= 0) throw new InvalidOperationException($"找不到虚拟机 {name}，它可能已被删除。请检查虚拟机名称。");
+                        AutoConnectOptions.ForgetMissingTarget(target);
+                        missingVm = true;
+                        break;
                     }
+                    // Resolve legacy name-only targets once, then follow that exact VM
+                    // even if it is renamed or another VM takes over the old name.
+                    lookupTarget = AutoConnectTargetIdentity.Bind(lookupTarget, status.Id, status.Name);
+                    name = status.Name;
+                    if ((status.State is 3 or 6 or 32769 or 32779 or 32783) && !startRequested)
+                    {
+                        if (!await HostStartupPolicyService.GetAllowedAsync())
+                        {
+                            skippedByHostPolicy = true;
+                            Log("Host startup policy blocks automatic start; skipping the stopped/saved VM.");
+                            break;
+                        }
+                        startRequested = true;
+                        Log("VM is off/saved; requesting a normal start.");
+                        var result = await VmPowerService.ExecuteControlActionAsync(name, "Start");
+                        if (!result.Success) throw new InvalidOperationException(result.Error);
+                    }
+                    if (status.State == 2)
+                    {
+                        runningSince ??= timeout.Elapsed.TotalSeconds;
+                        // Prefer guest enhanced-session readiness, but keep basic console usable
+                        // when the guest does not support enhanced sessions.
+                        if (status.Enhanced == 2 || timeout.Elapsed.TotalSeconds - runningSince.Value >= 60)
+                            break;
+                    }
+                    else runningSince = null;
                     await Task.Delay(2000);
                 }
-                if (skippedByHostPolicy) continue;
+                if (skippedByHostPolicy || missingVm) continue;
                 if (status?.State != 2)
                     throw new TimeoutException($"等待 {name} 启动超过 5 分钟。请检查 Hyper-V 管理器。虚拟机不会被强制关机或重置。");
                 Log($"VM running: {status.Id}; enhanced session state={status.Enhanced}.");
