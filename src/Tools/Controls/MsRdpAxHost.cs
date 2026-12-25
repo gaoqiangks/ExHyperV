@@ -15,6 +15,7 @@ namespace ExHyperV.Tools
     {
         private const string MsRdpClient9Clsid = "8b918b82-7985-4c24-89df-c33ad2bbfbcd";
         private HvSocketRdpBridge? guestBridge;
+        private XrdpModifierGuard? _modifierGuard;
         private bool _smartSizing;   // 当前 SmartSizing 状态缓存（SetSmartSizing 用，避免重复设值闪烁）
         private uint _zoomLevel;     // 当前 ZoomLevel% 缓存（SetZoomLevel 用，基本会话每次布局都会调，仅比例真变时才穿透 OCX）
         private string? _connectionLabel;
@@ -42,6 +43,7 @@ namespace ExHyperV.Tools
                 evt.OnLoginComplete += () => Safe(() => { ReportDesktopSize(); LoginCompleted?.Invoke(); });
                 evt.OnDisconnected += reason => Safe(() =>
                 {
+                    StopModifierGuard();
                     // Read extended details inside the COM callback, before reconnecting changes them.
                     try
                     {
@@ -57,7 +59,7 @@ namespace ExHyperV.Tools
                 // 容器处理全屏：热键/请求经 OnRequestGo/LeaveFullScreen（非 OnEnter/Leave，那是控件自身全屏才触发）
                 evt.OnRequestGoFullScreen += () => Safe(() => EnteredFullScreen?.Invoke());
                 evt.OnRequestLeaveFullScreen += () => Safe(() => LeftFullScreen?.Invoke());
-                evt.OnFatalError += code => Safe(() => FatalError?.Invoke(code));
+                evt.OnFatalError += code => Safe(() => { StopModifierGuard(); FatalError?.Invoke(code); });
                 // 容器处理全屏下，连接栏的最小化/关闭按钮经事件交给容器（窗口）处理
                 evt.OnRequestContainerMinimize += () => Safe(() => MinimizeRequested?.Invoke());
                 evt.OnConfirmClose += () => { Safe(() => CloseRequested?.Invoke()); return true; };  // 返回值=允许关闭
@@ -83,6 +85,7 @@ namespace ExHyperV.Tools
 
         public void ApplyAndConnect(RdpConnectionSettings s)
         {
+            StopModifierGuard();
             _connectionLabel = s.ConnectionBarText;
             try
             {
@@ -225,6 +228,7 @@ namespace ExHyperV.Tools
 
         public void DisconnectSafe()
         {
+            StopModifierGuard();
             guestBridge?.Dispose();
             guestBridge = null;
             try
@@ -239,6 +243,7 @@ namespace ExHyperV.Tools
         {
             if (disposing)
             {
+                StopModifierGuard();
                 guestBridge?.Dispose();
                 guestBridge = null;
             }
@@ -307,6 +312,29 @@ namespace ExHyperV.Tools
                 ext.set_Property("ZoomLevel", ref v);
             }
             catch (Exception ex) { Debug.WriteLine("[Rdp] SetZoomLevel 失败: " + ex.Message); }
+        }
+
+        internal void StartModifierGuard(System.Windows.Window? owner)
+        {
+            // Only direct xrdp connections use the guest bridge. VMMS basic and
+            // Windows enhanced sessions share this control but need no workaround.
+            if (owner == null || guestBridge == null || _modifierGuard != null) return;
+            _modifierGuard = new XrdpModifierGuard(owner, this, ReleaseXrdpPlaceholder);
+        }
+
+        private void StopModifierGuard()
+        {
+            _modifierGuard?.Dispose();
+            _modifierGuard = null;
+        }
+
+        private void ReleaseXrdpPlaceholder()
+        {
+            // xorgxrdp maps scan code 0 to X11 keycode 8 (ISO_Level5_Shift / Mod3).
+            // Send only its break event. Never synthesize Ctrl or Space, or take focus.
+            bool up = true;
+            int scanCode = 0;
+            ((IMsRdpClientNonScriptable)GetOcx()).SendKeys(1, ref up, ref scanCode);
         }
 
         public void SendGuestEnter()

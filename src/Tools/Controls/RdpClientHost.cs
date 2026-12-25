@@ -45,7 +45,12 @@ namespace ExHyperV.Tools
 
         public RdpClientHost()
         {
-            _ax.Connected += () => { _curtain.Visible = false; Connected?.Invoke(); };        // 连接成功后隐藏遮罩
+            _ax.Connected += () =>
+            {
+                _curtain.Visible = false;
+                _ax.StartModifierGuard(System.Windows.Window.GetWindow(this));
+                Connected?.Invoke();
+            };
             _ax.LoginCompleted += () => LoginCompleted?.Invoke();
             _ax.Disconnected += r => { _curtain.Visible = true; Disconnected?.Invoke(r); };   // 断开或重连时显示遮罩
             _ax.RemoteDesktopSizeChanged += (w, h) => RemoteSizeChanged?.Invoke(w, h);
