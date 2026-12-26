@@ -23,6 +23,25 @@ namespace ExHyperV.Properties {
     [global::System.Diagnostics.DebuggerNonUserCodeAttribute()]
     [global::System.Runtime.CompilerServices.CompilerGeneratedAttribute()]
     public class Resources {
+        public static string ConsoleWindow_MoreActions => ResourceManager.GetString("ConsoleWindow_MoreActions", resourceCulture);
+        public static string HostPage_PreferencesTab => ResourceManager.GetString("HostPage_PreferencesTab", resourceCulture);
+        public static string Preferences_PowerAction => ResourceManager.GetString("Preferences_PowerAction", resourceCulture);
+        public static string Preferences_AutoOpenConsole => ResourceManager.GetString("Preferences_AutoOpenConsole", resourceCulture);
+        public static string Preferences_Save => ResourceManager.GetString("Preferences_Save", resourceCulture);
+        public static string Preferences_SaveFailed => ResourceManager.GetString("Preferences_SaveFailed", resourceCulture);
+        public static string VmGroup_Create => ResourceManager.GetString("VmGroup_Create", resourceCulture);
+        public static string VmGroup_Name => ResourceManager.GetString("VmGroup_Name", resourceCulture);
+        public static string VmGroup_Delete => ResourceManager.GetString("VmGroup_Delete", resourceCulture);
+        public static string VmGroup_DeleteConfirm => ResourceManager.GetString("VmGroup_DeleteConfirm", resourceCulture);
+        public static string VmGroup_LoadFailed => ResourceManager.GetString("VmGroup_LoadFailed", resourceCulture);
+        public static string VmGroup_NoLongerExists => ResourceManager.GetString("VmGroup_NoLongerExists", resourceCulture);
+        public static string VmGroup_OnlyVms => ResourceManager.GetString("VmGroup_OnlyVms", resourceCulture);
+        public static string VmGroup_Cycle => ResourceManager.GetString("VmGroup_Cycle", resourceCulture);
+        public static string VmGroup_VerifyFailed => ResourceManager.GetString("VmGroup_VerifyFailed", resourceCulture);
+        public static string VmGroup_RecoveryFailed => ResourceManager.GetString("VmGroup_RecoveryFailed", resourceCulture);
+        public static string VmGroup_InvalidImportReference => ResourceManager.GetString("VmGroup_InvalidImportReference", resourceCulture);
+        public static string VmGroup_ImportRemoved => ResourceManager.GetString("VmGroup_ImportRemoved", resourceCulture);
+        public static string VmGroup_ImportCleanupDeferred => ResourceManager.GetString("VmGroup_ImportCleanupDeferred", resourceCulture);
         
         private static global::System.Resources.ResourceManager resourceMan;
         
@@ -9068,6 +9087,14 @@ namespace ExHyperV.Properties {
             get { return ResourceManager.GetString("VmDelete_TurnOffFail", resourceCulture); }
         }
 
+        public static string VmDelete_CleanupFailed {
+            get { return ResourceManager.GetString("VmDelete_CleanupFailed", resourceCulture); }
+        }
+
+        public static string VmDelete_UnregisterUnconfirmed {
+            get { return ResourceManager.GetString("VmDelete_UnregisterUnconfirmed", resourceCulture); }
+        }
+
         public static string VmDelete_ConfigRootMissing {
             get { return ResourceManager.GetString("VmDelete_ConfigRootMissing", resourceCulture); }
         }
@@ -10328,5 +10355,7 @@ namespace ExHyperV.Properties {
         public static string Network_UplinkConfigured => ResourceManager.GetString("Network_UplinkConfigured", resourceCulture);
         public static string Network_UpstreamMissing => ResourceManager.GetString("Network_UpstreamMissing", resourceCulture);
         public static string Network_SystemManagedPorts => ResourceManager.GetString("Network_SystemManagedPorts", resourceCulture);
+        public static string Tray_Open => ResourceManager.GetString("Tray_Open", resourceCulture);
+        public static string Tray_Exit => ResourceManager.GetString("Tray_Exit", resourceCulture);
     }
 }

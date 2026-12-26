@@ -36,9 +36,11 @@ namespace ExHyperV.Views
         // Allow their startup/handshake to finish instead of silently abandoning it after 2s.
         private const int EnhancedConnectTimeoutSeconds = 30;
         private const int BasicConnectTimeoutSeconds = 5;
-        // 增强会话：画面四周留出的可抓取缩放边（DIP）。mstscax 画面是 airspace、会盖住窗口边缘的缩放热区，
-        // 留这点边让边缘是 WPF(RdpArea)、能抓住拖动缩放。值越小越窄，但太小会抓不到缩放热区。
-        private const double EnhancedResizeBorder = 3;
+        // 统一控制窗口缩放热区和增强会话画面留边（DIP）。工具栏所在侧已有可拖动区域。
+        // 当前以 2 DIP 验证边缘拖拽；画面留边和缩放热区使用同一宽度。
+        private const double ConsoleResizeBorder = 2;
+        private const double ConsoleResizeCornerLength = 12; // 沿现有边缘延长角落热区，不增加边宽或画面留白
+        private bool _windowFrameHookAdded;
 
         private readonly ConsoleViewModel _vm;
         private readonly string _toolbarPosition;
@@ -55,24 +57,15 @@ namespace ExHyperV.Views
         private int _moveSizeStartWidth;           // 进入移动/缩放循环时的窗口物理宽度；退出时据此区分纯移动与真实改大小
         private int _moveSizeStartHeight;
         private bool _windowFollowsResolution;    // 下拉改分辨率后置位：待画面真的变到新分辨率(RemoteSizeChanged)再让窗口跟随确认值；拖动会清掉(窗口归用户掌控)
-        private bool _explicitResolutionSelected;
-        private bool _autoFitDisplay;
-        private int _displayResizeAttempts;
-        private int _confirmedRemoteWidth;
-        private int _confirmedRemoteHeight;
-        private bool _forceDisplayResize;
-        private bool _enhancedLoginCompleted;
-        private const int MaximumDisplayResizeAttempts = 8;
+        private (int Width, int Height)? _explicitResolution;
+        private bool _isXrdpSession;
         private readonly System.Windows.Threading.DispatcherTimer _displayResizeTimer;
-        private int _postLoginWidth;               // 登录界面可能忽略动态分辨率；登录完成后重试此目标
-        private int _postLoginHeight;
         private int _scaleReconnectWidth;
         private int _scaleReconnectHeight;
         private WindowStyle _origWindowStyle;                     // 全屏前的 WindowStyle，退出恢复
         private WindowBackdropType _origBackdrop;                 // 全屏前的背景类型(Mica)，退出恢复
         private System.Windows.Media.Brush? _origBackground;      // 全屏前的窗口底色，退出恢复
         private bool _closing;                                    // 用户经连接栏关闭：抑制断开后的自动重连（避免"复活"）
-        private bool _topHookAdded;                                // 顶边缩放钩子是否已在 ContentRendered 注册（只挂一次）
         private bool _initialLayoutReady;
         private bool _boundsCheckQueued;
         private bool _applyingWindowBounds;
@@ -128,13 +121,11 @@ namespace ExHyperV.Views
             _vm.ResolutionChangeRequested += (w, h) =>
             {
                 if (!_vm.IsEnhancedMode || w <= 0 || h <= 0) return;
-                _autoFitDisplay = false;
                 _displayResizeTimer.Stop();
-                _explicitResolutionSelected = true;
-                _postLoginWidth = w;
-                _postLoginHeight = h;
+                _explicitResolution = (w, h);
                 SettingsService.SaveDefaultConsoleResolution(w, h); // 用户明确选择，立即保存；不等待来宾是否接受
-                ApplyExplicitResolution(w, h);
+                RequestEnhancedResolution(w, h, followWindow: true, force: true);
+                RefreshEnhancedDesktopSize();
             };
 
             // RDP 承载控件事件（原生事件，取代旧实现的 20ms 轮询）
@@ -145,6 +136,7 @@ namespace ExHyperV.Views
                 // 基本会话连上即应用当前缩放档（不能依赖 RemoteSizeChange——同分辨率重连时它不触发）。
                 // 增强会话连接后不得修改 ZoomLevel；它与动态分辨率同时启用会导致画面尺寸异常。
                 if (!_vm.IsEnhancedMode) ApplyBasicZoom();
+                else LayoutRdpHost();
                 if (_pendingEnhancedInset && _vm.IsEnhancedMode && !_vm.IsFullScreen)
                 {
                     LayoutRdpHost();              // 增强复用基本分辨率时不触发 RemoteSizeChange，这里主动按当前分辨率把画面居中
@@ -153,29 +145,25 @@ namespace ExHyperV.Views
                     Dispatcher.BeginInvoke(new Action(() =>
                     {
                         _pendingEnhancedInset = false;
-                        if (!_explicitResolutionSelected) QueueDisplayFit(force: true);
+                        if (!_explicitResolution.HasValue) QueueDisplayFit();
                     }),
                         System.Windows.Threading.DispatcherPriority.Background);
                 }
                 else _pendingEnhancedInset = false;
-                if (!_explicitResolutionSelected) QueueDisplayFit(force: true);
+                // xrdp can negotiate on connection without a Windows login event.
+                if (_isXrdpSession && _explicitResolution is { } target)
+                    RequestEnhancedResolution(target.Width, target.Height, followWindow: true, force: true);
+                else if (!_explicitResolution.HasValue && !_pendingEnhancedInset)
+                    QueueDisplayFit();
             }));
             RdpHost.LoginCompleted += () => Dispatcher.BeginInvoke(new Action(() =>
             {
-                _enhancedLoginCompleted = true;
-                if (!_vm.IsEnhancedMode) return;
-                if (_explicitResolutionSelected && _postLoginWidth > 0 && _postLoginHeight > 0)
-                    ApplyExplicitResolution(_postLoginWidth, _postLoginHeight);
-                else QueueDisplayFit(force: true);
+                OnEnhancedLoginCompleted();
             }));
             RdpHost.Disconnected += reason => Dispatcher.BeginInvoke(new Action(() =>
             {
                 AutoConnectLog.Write($"Console disconnected: {_vm.VmName}; enhanced={_vm.IsEnhancedMode}; connecting={_enhancedConnecting}; requested={_weInitiatedDisconnect}; reason={reason}");
-                _displayResizeTimer.Stop();
-                _autoFitDisplay = false;
-                _windowFollowsResolution = false;
-                _confirmedRemoteWidth = _confirmedRemoteHeight = 0;
-                _enhancedLoginCompleted = false;
+                ResetEnhancedResolution();
                 if (_weInitiatedDisconnect)
                 {
                     _weInitiatedDisconnect = false;
@@ -210,26 +198,9 @@ namespace ExHyperV.Views
             }));
             RdpHost.RemoteSizeChanged += (w, h) => Dispatcher.BeginInvoke(new Action(() =>
             {
-                _confirmedRemoteWidth = w;
-                _confirmedRemoteHeight = h;
-                _vm.CurrentWidth = w; _vm.CurrentHeight = h;
                 if (_vm.IsEnhancedMode)
                     AutoConnectLog.Write($"Enhanced display reported: {_vm.VmName}; {w}x{h}; state={WindowState}");
-                // 仅在远端确认分辨率后调整增强会话窗口尺寸。
-                // 拖动发起的协商不在此跟随(标记已在 WM_ENTERSIZEMOVE 清掉)，窗口仍由用户掌控。
-                if (_windowFollowsResolution && w == _postLoginWidth && h == _postLoginHeight)
-                {
-                    if (_vm.IsEnhancedMode && !_vm.IsFullScreen && this.WindowState == WindowState.Normal)
-                        FitToResolution(w, h);
-                    // 窗口跟随目标分辨率完成布局后再恢复尺寸协商。
-                    Dispatcher.BeginInvoke(new Action(() => _windowFollowsResolution = false),
-                        System.Windows.Threading.DispatcherPriority.Background);
-                }
-                LayoutRdpHost();
-                // A late login/connection response can report the old resolution after our request.
-                // Keep one bounded negotiation alive until the guest confirms the current viewport.
-                if (_autoFitDisplay)
-                    StartDisplayResizeTimer();
+                ApplyRemoteDesktopSize(w, h);
             }));
             RdpHost.FullScreenRequested += fs => Dispatcher.BeginInvoke(new Action(() =>
             {
@@ -244,7 +215,7 @@ namespace ExHyperV.Views
             {
                 LayoutRdpHost();
                 if (_vm.IsEnhancedMode && !_userResizing && !_windowFollowsResolution
-                    && !_explicitResolutionSelected && !_pendingEnhancedInset && !_applyingWindowBounds)
+                    && !_explicitResolution.HasValue && !_pendingEnhancedInset && !_applyingWindowBounds)
                     QueueDisplayFit();
             };
             StateChanged += (_, _) =>
@@ -257,62 +228,25 @@ namespace ExHyperV.Views
             Activated += (_, _) => QueueWindowBoundsCheck();
         }
 
-        private void ApplyExplicitResolution(int width, int height)
-        {
-            // No size-change event is raised when the guest already has this size.
-            // Do not leave the window-follow guard set forever in that case.
-            bool alreadyConfirmed = width == _confirmedRemoteWidth && height == _confirmedRemoteHeight;
-            _windowFollowsResolution = true;
-            if (alreadyConfirmed)
-            {
-                if (WindowState == WindowState.Normal) FitToResolution(width, height);
-                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
-                    new Action(() => _windowFollowsResolution = false));
-            }
-            RdpHost.Resize(width, height, GetDpiScale(), GetSessionDesktopScale());
-        }
-
-        private void QueueDisplayFit(bool force = false)
+        // Coalesce layout notifications. The resolution helper owns confirmation and retries.
+        private void QueueDisplayFit()
         {
             if (_closing || !_vm.IsEnhancedMode || WindowState == WindowState.Minimized) return;
-            _autoFitDisplay = true;
-            _explicitResolutionSelected = false;
-            _postLoginWidth = _postLoginHeight = 0;
+            _explicitResolution = null;
             _windowFollowsResolution = false;
-            _displayResizeAttempts = 0;
-            _forceDisplayResize |= force;
-            StartDisplayResizeTimer();
-        }
-
-        private void StartDisplayResizeTimer()
-        {
             _displayResizeTimer.Stop();
-            _displayResizeTimer.Interval = TimeSpan.FromMilliseconds(_displayResizeAttempts == 0 ? 150 : 500);
             _displayResizeTimer.Start();
         }
 
         private void OnDisplayResizeTick(object? sender, EventArgs e)
         {
+            // Keep an already queued fit alive during a move that does not change the size.
+            if (_userResizing) return;
             _displayResizeTimer.Stop();
-            if (_closing || !_autoFitDisplay || !_vm.IsEnhancedMode || RdpHost.ConnectionState != 1
-                || WindowState == WindowState.Minimized || _userResizing || _pendingEnhancedInset)
-                return;
-            // Windows' sign-in screen can reject display-control requests. The login event
-            // starts a fresh negotiation; Linux guests can already negotiate after Connected.
-            if (!_enhancedLoginCompleted && !EnhancedSessionCredentials.IsConfigured(_vm.VmId)) return;
-            if (!TryGetDisplayTarget(out int width, out int height)) return;
-            if (!_forceDisplayResize && _confirmedRemoteWidth == width && _confirmedRemoteHeight == height)
-            {
-                LayoutRdpHost();
-                AutoConnectLog.Write($"Enhanced display fitted: {_vm.VmName}; {width}x{height}; state={WindowState}; toolbar={_toolbarPosition}");
-                return;
-            }
-            if (_displayResizeAttempts >= MaximumDisplayResizeAttempts) return;
-            _forceDisplayResize = false;
-            ++_displayResizeAttempts;
-            AutoConnectLog.Write($"Enhanced display fit request: {_vm.VmName}; {width}x{height}; attempt={_displayResizeAttempts}; remote={_vm.CurrentWidth}x{_vm.CurrentHeight}");
-            RdpHost.Resize(width, height, GetDpiScale(), GetSessionDesktopScale());
-            if (_displayResizeAttempts < MaximumDisplayResizeAttempts) StartDisplayResizeTimer();
+            if (_closing || !_vm.IsEnhancedMode || _explicitResolution.HasValue
+                || _pendingEnhancedInset || !CanNegotiateResolution || RdpHost.ConnectionState != 1) return;
+            if (TryGetEnhancedViewport(out int width, out int height))
+                RequestEnhancedResolution(width, height, followWindow: false);
         }
 
         private void OnConsoleSettingsSaved()
@@ -353,14 +287,24 @@ namespace ExHyperV.Views
 
             // Reuse the same commands and menus, rather than maintaining a second toolbar.
             // Remove the TitleBar before Loaded so its native top-caption hit testing is never installed.
-            TopTitleBar.Header = null;
+            TopTitleBar.CenterContent = null;
             ConsoleLayout.Children.Remove(TopTitleBar);
-            SideToolbarHost.Content = ToolbarRoot;
+            // Side and bottom layouts scroll instead of using the top overflow popup.
+            var strip = new StackPanel
+            {
+                Orientation = IsVerticalToolbar ? Orientation.Vertical : Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            ToolbarRoot.Children.Remove(VmNameText);
+            strip.Children.Add(VmNameText);
+            var actions = ConsoleToolbar.Items.Cast<UIElement>().ToArray();
+            ConsoleToolbar.Items.Clear();
+            foreach (var action in actions) strip.Children.Add(action);
+            SideToolbarHost.Content = strip;
             if (IsVerticalToolbar)
             {
                 DockPanel.SetDock(SideBar, _toolbarPosition == "Left" ? Dock.Left : Dock.Right);
                 SideBar.BorderThickness = _toolbarPosition == "Left" ? new Thickness(0, 0, 1, 0) : new Thickness(1, 0, 0, 0);
-                ToolbarRoot.Margin = new Thickness(0);
                 SideToolbarHost.Margin = new Thickness(3, 6, 3, 0);
                 SideWindowButtons.Margin = new Thickness(3, 4, 3, 6);
                 DockPanel.SetDock(SideWindowButtons, Dock.Top);
@@ -370,8 +314,7 @@ namespace ExHyperV.Views
                 foreach (var button in windowButtons) SideWindowButtons.Children.Add(button);
                 foreach (System.Windows.Controls.Control button in SideWindowButtons.Children) button.Width = 36;
                 ToolbarDragHandle.Margin = new Thickness(3, 4, 3, 0);
-                ConsoleToolbar.Orientation = Orientation.Vertical;
-                ConsoleToolbar.VerticalAlignment = VerticalAlignment.Top;
+                strip.VerticalAlignment = VerticalAlignment.Top;
                 VmNameText.Width = 36;
                 VmNameText.Margin = new Thickness(0, 4, 0, 10);
                 VmNameText.FontSize = 8.5;
@@ -382,16 +325,16 @@ namespace ExHyperV.Views
                 PowerControls.Margin = new Thickness(0, 4, 0, 0);
                 StartButton.Width = 36;
                 RunningPowerButtons.Orientation = Orientation.Vertical;
-                ShutdownButton.Width = 36;
-                ShutdownButton.Height = 26;
-                ShutdownButton.CornerRadius = new CornerRadius(4, 4, 0, 0);
+                PrimaryPowerButton.Width = 36;
+                PrimaryPowerButton.Height = 26;
+                PrimaryPowerButton.CornerRadius = new CornerRadius(4, 4, 0, 0);
                 PowerMenuButton.Width = 36;
                 PowerMenuButton.Height = 14;
                 PowerMenuButton.CornerRadius = new CornerRadius(0, 0, 4, 4);
                 PowerMenuButton.Padding = new Thickness(0);
                 PowerMenuButton.Template = (ControlTemplate)FindResource("VerticalToolbarDropDownTemplate");
 
-                foreach (var child in ConsoleToolbar.Children)
+                foreach (var child in actions)
                 {
                     if (child is not System.Windows.Controls.Control control) continue;
                     control.Width = 36;
@@ -477,16 +420,20 @@ namespace ExHyperV.Views
         protected override void OnSourceInitialized(EventArgs e)
         {
             base.OnSourceInitialized(e);
+            SetOpaqueCompositionBackground();
             HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(WndProc);
         }
 
-        // Register after Loaded so chrome hit testing wins over WindowChrome/TitleBar hooks.
+        // 晚于 TitleBar.Loaded 注册，避免其普通边缘判定覆盖四角的斜向判定。
         protected override void OnContentRendered(EventArgs e)
         {
             base.OnContentRendered(e);
-            if (_topHookAdded) return;
-            _topHookAdded = true;
-            HwndSource.FromHwnd(new WindowInteropHelper(this).Handle)?.AddHook(TopResizeHook);
+            SetOpaqueCompositionBackground();
+            if (_windowFrameHookAdded) return;
+            var source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+            if (source == null) return;
+            source.AddHook(WindowFrameHook);
+            _windowFrameHookAdded = true;
             AutoConnectLog.Write($"Console toolbar position={_toolbarPosition}; window={ActualWidth:F0}x{ActualHeight:F0}; content={RdpArea.ActualWidth:F0}x{RdpArea.ActualHeight:F0}");
             Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ContextIdle, new Action(() =>
             {
@@ -500,9 +447,7 @@ namespace ExHyperV.Views
             }));
         }
 
-        // The relocated toolbar needs a real non-client caption region. Windows then handles
-        // dragging a maximized window back to normal, double clicks and snap consistently.
-        private IntPtr TopResizeHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
+        private IntPtr WindowFrameHook(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             if (msg == WM_NCHITTEST && !_vm.IsFullScreen && _toolbarPosition != "Top"
                 && IsToolbarDragPoint(new System.Windows.Point(
@@ -511,17 +456,73 @@ namespace ExHyperV.Views
                 handled = true;
                 return (IntPtr)HTCAPTION;
             }
-            if (msg == WM_NCHITTEST && _vm.IsEnhancedMode && !_vm.IsFullScreen
-                && WindowState == WindowState.Normal && _toolbarPosition == "Top")
+
+            // None 表示整个窗口都是自绘客户区，WindowChrome 在这里也不修改矩形，
+            // 但默认返回 WVR_REDRAW，导致缩放时整块 WPF 外壳失效，而 RDP 子窗口仍在。
+            // 返回 0 保留旧客户区像素；WM_SIZE/WPF 布局及正常绘制继续处理。
+            // 最大化/全屏/销毁及保留系统边框的情况仍完全交给 WindowChrome。
+            if (msg == WM_NCCALCSIZE && wParam != IntPtr.Zero && !_closing
+                && !_vm.IsFullScreen && WindowState == WindowState.Normal
+                && WindowChrome.GetWindowChrome(this)?.NonClientFrameEdges == NonClientFrameEdges.None)
             {
-                int y = (short)((lParam.ToInt64() >> 16) & 0xFFFF);
-                if (GetWindowRect(hwnd, out RECT r) && y >= r.Top && y < r.Top + TopResizeGrip)
-                {
-                    handled = true;
-                    return (IntPtr)HTTOP;
-                }
+                handled = true;
+                return IntPtr.Zero;
             }
-            return IntPtr.Zero;
+
+            if (msg != WM_NCHITTEST || _closing || _vm.IsFullScreen
+                || WindowState != WindowState.Normal
+                || (ResizeMode != ResizeMode.CanResize && ResizeMode != ResizeMode.CanResizeWithGrip))
+                return IntPtr.Zero;
+            if (!GetWindowRect(hwnd, out RECT rect)) return IntPtr.Zero;
+
+            long position = lParam.ToInt64();
+            int x = (short)(position & 0xFFFF) - rect.Left;
+            int y = (short)((position >> 16) & 0xFFFF) - rect.Top;
+            int hit = GetResizeCornerHit(x, y, rect.Right - rect.Left, rect.Bottom - rect.Top, GetDpiScale());
+            if (hit == 0) return IntPtr.Zero; // 普通边缘、标题栏和客户区继续走原来的判定。
+            handled = true;
+            return (IntPtr)hit;
+        }
+
+        private static int GetResizeCornerHit(int x, int y, int width, int height, double dpiScale)
+        {
+            if (width <= 0 || height <= 0 || x < 0 || y < 0 || x >= width || y >= height
+                || !double.IsFinite(dpiScale) || dpiScale <= 0) return 0;
+            double border = Math.Ceiling(ConsoleResizeBorder * dpiScale);
+            double cornerX = Math.Min(width / 2.0, Math.Ceiling(ConsoleResizeCornerLength * dpiScale));
+            double cornerY = Math.Min(height / 2.0, Math.Ceiling(ConsoleResizeCornerLength * dpiScale));
+            bool left = x < border, right = x >= width - border;
+            bool top = y < border, bottom = y >= height - border;
+            // L 形：只在 2 DIP 边缘内改为斜向拖拽，不把角落内部的 RDP 画面变成拖拽区。
+            if ((left && y < cornerY) || (top && x < cornerX)) return HTTOPLEFT;
+            if ((right && y < cornerY) || (top && x >= width - cornerX)) return HTTOPRIGHT;
+            if ((left && y >= height - cornerY) || (bottom && x < cornerX)) return HTBOTTOMLEFT;
+            if ((right && y >= height - cornerY) || (bottom && x >= width - cornerX)) return HTBOTTOMRIGHT;
+            return 0;
+        }
+
+        // FluentWindow 会在背景类型变化时重建 WindowChrome；每次都应用同一个边宽，
+        // 避免进入/退出全屏后又恢复库默认的 4 DIP。其余标题栏配置保持不变。
+        protected override void SetWindowChrome()
+        {
+            base.SetWindowChrome();
+            var chrome = WindowChrome.GetWindowChrome(this);
+            if (chrome != null)
+            {
+                if (chrome.IsFrozen) chrome = (WindowChrome)chrome.Clone();
+                chrome.ResizeBorderThickness = new Thickness(ConsoleResizeBorder);
+                // FluentWindow 的 None 仍使用非零玻璃边距，会令 WPF 合成底色透明。
+                // 原生 RDP 子窗口需要真正不透明的宿主，不让拖动时露出玻璃背景。
+                chrome.GlassFrameThickness = new Thickness(0);
+                WindowChrome.SetWindowChrome(this, chrome);
+            }
+            SetOpaqueCompositionBackground();
+        }
+
+        private void SetOpaqueCompositionBackground()
+        {
+            if (PresentationSource.FromVisual(this) is HwndSource source && source.CompositionTarget != null)
+                source.CompositionTarget.BackgroundColor = System.Windows.Media.Colors.Black;
         }
 
         private bool IsToolbarDragPoint(System.Windows.Point screenPoint)
@@ -574,8 +575,6 @@ namespace ExHyperV.Views
                     break;
 
                 case nameof(ConsoleViewModel.IsEnhancedMode):
-                    _displayResizeTimer.Stop();
-                    _autoFitDisplay = false;
                     // 切换前仍处于基本会话，此时重置 ZoomLevel 不会影响增强会话连接。
                     // 必须早于进入增强——增强靠动态分辨率，不能带基本会话残留的缩放；且一旦进了增强再 mid-session 设
                     // ZoomLevel 与动态分辨率互斥，只能在断开重连前重置。
@@ -611,6 +610,7 @@ namespace ExHyperV.Views
         private void SyncConnection(bool forceReconnect)
         {
             if (_closing || !_initialLayoutReady) return;
+            if (forceReconnect) ResetEnhancedResolution();
             if (forceReconnect && RdpHost.ConnectionState != 0)
             {
                 // 已连接要换 PCB（模式切换）：先断，等 OnDisconnected 断完再连——立即连会被 mstscax 拒、拖到轮询。
@@ -624,25 +624,27 @@ namespace ExHyperV.Views
             {
                 if (RdpHost.ConnectionState == 0)   // 该连而未连（force+已连的已在上面断开并挂起重连）
                 {
-                    _confirmedRemoteWidth = _confirmedRemoteHeight = 0;
-                    _enhancedLoginCompleted = false;
+                    ResetEnhancedResolution();
                     _enhancedConnecting = _vm.IsEnhancedMode;   // 记下本次是否在尝试增强（失败则回退基本）
                     uint desktopScale = GetSessionDesktopScale();
                     int initialWidth = _vm.IsEnhancedMode ? (_scaleReconnectWidth > 0 ? _scaleReconnectWidth : _vm.InitialEnhancedWidth) : _vm.CurrentWidth;
                     int initialHeight = _vm.IsEnhancedMode ? (_scaleReconnectHeight > 0 ? _scaleReconnectHeight : _vm.InitialEnhancedHeight) : _vm.CurrentHeight;
                     _scaleReconnectWidth = _scaleReconnectHeight = 0;
-                    if (_vm.IsEnhancedMode && _explicitResolutionSelected && _postLoginWidth > 0 && _postLoginHeight > 0)
-                        (initialWidth, initialHeight) = (_postLoginWidth, _postLoginHeight);
+                    if (_vm.IsEnhancedMode && _explicitResolution is { } target)
+                        (initialWidth, initialHeight) = target;
                     else if (_vm.IsEnhancedMode && (_vm.IsFullScreen || WindowState == WindowState.Maximized)
-                        && TryGetDisplayTarget(out int viewportWidth, out int viewportHeight))
+                        && TryGetEnhancedViewport(out int viewportWidth, out int viewportHeight))
                         (initialWidth, initialHeight) = (viewportWidth, viewportHeight);
                     if (_vm.IsEnhancedMode)
                         AutoConnectLog.Write($"Enhanced display initial request: {_vm.VmName}; {initialWidth}x{initialHeight}; state={WindowState}");
-                    RdpHost.Connect(BuildHyperVSettings(_vm.VmId, _vm.VmName, _vm.IsEnhancedMode, initialWidth, initialHeight, desktopScale));
+                    var settings = BuildHyperVSettings(_vm.VmId, _vm.VmName, _vm.IsEnhancedMode, initialWidth, initialHeight, desktopScale);
+                    _isXrdpSession = settings.GuestVmId != null;
+                    RdpHost.Connect(settings);
                 }
             }
             else if (RdpHost.ConnectionState != 0)   // VM 停了但还连着 → 断（保持窗口，等轮询到 VM 重启再连）
             {
+                ResetEnhancedResolution();
                 _weInitiatedDisconnect = true;
                 RdpHost.Disconnect();
             }
@@ -659,6 +661,7 @@ namespace ExHyperV.Views
             var settings = new RdpConnectionSettings
             {
                 Server = "localhost",
+                FitRemoteDesktop = enhanced,
                 ConnectionBarText = vmName,
                 Port = 2179,
                 AuthenticationLevel = 0,
@@ -697,7 +700,7 @@ namespace ExHyperV.Views
         {
             _isFullScreen = true;
             // WPF 原生全屏：WindowStyle=None + 最大化（WM_GETMINMAXINFO 把尺寸顶到整个显示器 rcMonitor、隐藏任务栏）。
-            // 全程不碰 WindowChrome → 退出后标题栏拖动不丢；全屏四周可拖的缩放边由 WndProc 的 WM_NCHITTEST 统一返回 HTCLIENT 屏蔽。
+            // 保留 WindowChrome 的标题栏配置；全屏四周缩放边由 WndProc 的 WM_NCHITTEST 统一返回 HTCLIENT 屏蔽。
             // 关 Mica + 底色置黑 + 去 DWM 边框色 → 消除边缘白/灰。
             _origWindowStyle = this.WindowStyle;
             _origBackdrop = this.WindowBackdropType;
@@ -755,7 +758,8 @@ namespace ExHyperV.Views
             if (_vm.IsEnhancedMode)
             {
                 // RdpArea 包含画面和可拖动边；窗口尺寸还需补偿 DWM/WPF 外壳。
-                SetWindowForRdpArea(scrW + 2 * EnhancedResizeBorder, scrH + EnhancedResizeBorder);
+                var border = EnhancedResizeInsets;
+                SetWindowForRdpArea(scrW + border.Left + border.Right, scrH + border.Top + border.Bottom);
             }
             else
             {
@@ -768,11 +772,20 @@ namespace ExHyperV.Views
         /// 显式比例的"放大"由 ApplyBasicZoom 改窗口尺寸实现；此处只把画面缩到画面区内（mstscax 是 airspace、无法滚动，故不溢出）。</summary>
         private void LayoutRdpHost()
         {
-            if (_vm.IsFullScreen && _vm.IsEnhancedMode)
+            bool filled = _vm.IsFullScreen || WindowState == WindowState.Maximized;
+            var border = _vm.IsEnhancedMode && !filled ? EnhancedResizeInsets : new Thickness(0);
+            var content = GetRdpContentSize(border);
+            // 用实际布局约束守住边缘，不能只在请求分辨率时扣除。
+            // 先于尺寸有效性检查设置，连接前、拖动中以及远端拒绝改分辨率时同样有效。
+            RdpHost.Margin = border;
+            RdpHost.MaxWidth = _vm.IsEnhancedMode ? content.Width : double.PositiveInfinity;
+            RdpHost.MaxHeight = _vm.IsEnhancedMode ? content.Height : double.PositiveInfinity;
+            if (_vm.IsEnhancedMode)
             {
-                // 增强全屏：画面已协商到显示器分辨率，承载控件铺满。SmartSizing 必须关——否则从"最大化被吸附"态
-                // (SmartSizing 开)进全屏会残留缩放，把正好 1:1 的全屏画面也磨糊。
-                RdpHost.SetSmartSizing(false);
+                // 原生承载区固定铺满内框；画面比例和黑边在同一原生黑底容器内处理。
+                // 拖动时不再将整块 HWND 在 WPF 黑底上反复居中移动。
+                RdpHost.ConfigureDesktopPresentation(_enhancedDesktopConfirmed, _vm.CurrentWidth, _vm.CurrentHeight,
+                    topAlignedWhenFits: !filled);
                 RdpHost.HorizontalAlignment = HorizontalAlignment.Stretch;
                 RdpHost.VerticalAlignment = VerticalAlignment.Stretch;
                 RdpHost.Width = double.NaN;
@@ -807,29 +820,6 @@ namespace ExHyperV.Views
                 RdpHost.Width = Math.Min(areaW, vmW * sc) / dpiX;
                 RdpHost.Height = Math.Min(areaH, vmH * sc) / dpiY;
                 return;
-            }
-            // 增强 + 窗口化/最大化：画面原生。但若来宾把分辨率吸附到比画面区大的标准值
-            // （如最大化要 1920×990、来宾回 1920×1080），居中摆放会向上溢出盖住标题栏 →
-            // 此时开 SmartSizing 把画面缩进画面区、保宽高比、居中（标题栏安全、整体可见、鼠标映射准）。
-            int eAreaW = (int)Math.Round(RdpArea.ActualWidth * dpiX);
-            int eAreaH = (int)Math.Round(RdpArea.ActualHeight * dpiY);
-            bool eFits = vmW <= eAreaW + 2 && vmH <= eAreaH + 2;
-            RdpHost.SetSmartSizing(!eFits);
-            RdpHost.HorizontalAlignment = HorizontalAlignment.Center;
-            if (!eFits)
-            {
-                double scale = Math.Min(eAreaW / (double)vmW, eAreaH / (double)vmH);
-                RdpHost.VerticalAlignment = VerticalAlignment.Center;
-                RdpHost.Width = vmW * scale / dpiX;
-                RdpHost.Height = vmH * scale / dpiY;
-            }
-            else
-            {
-                // 画面 ≤ 画面区，原生。普通窗口化：顶贴标题栏（无上间隙，可抓取边在左/右/底）；最大化：居中。
-                bool topFlush = this.WindowState == WindowState.Normal;
-                RdpHost.VerticalAlignment = topFlush ? VerticalAlignment.Top : VerticalAlignment.Center;
-                RdpHost.Width = vmW / dpiX;
-                RdpHost.Height = vmH / dpiY;
             }
         }
 
@@ -885,7 +875,7 @@ namespace ExHyperV.Views
 
         private static int ClampZoom(int pct) => Math.Max(25, Math.Min(500, pct));   // 实测 mstscax 支持 >200，上限放到 500
 
-        /// <summary>增强会话进入时：若画面四周余量不足 EnhancedResizeBorder，放大窗口补足——
+        /// <summary>增强会话进入时：按照 ConsoleResizeBorder 统一设置画面边宽——
         /// 画面分辨率保持不变（避免来宾端把非标准分辨率吸附回标准值），靠窗口比画面大一圈来露出可抓取的缩放边。</summary>
         private void EnsureEnhancedResizeBorder()
         {
@@ -894,11 +884,11 @@ namespace ExHyperV.Views
             var src = PresentationSource.FromVisual(this);
             if (src?.CompositionTarget == null) return;
             double dpiX = GetDpiScale(), dpiY = dpiX;   // Win32 取真实 DPI，避开 TransformToDevice 首帧滞后成 100%
-            // RdpArea 目标：画面 + 左右各一条边；高度为画面 + 底边（顶部贴标题栏、无上边）。
+            var border = EnhancedResizeInsets;
             // Window 到 RdpArea 之间的标题栏/DWM/WPF 外壳使用当前平台的实际测量值，不假定固定为 42px/0px。
             SetWindowForRdpArea(
-                _vm.CurrentWidth / dpiX + 2 * EnhancedResizeBorder,
-                _vm.CurrentHeight / dpiY + EnhancedResizeBorder);
+                _vm.CurrentWidth / dpiX + border.Left + border.Right,
+                _vm.CurrentHeight / dpiY + border.Top + border.Bottom);
         }
 
         /// <summary>当前窗口尺寸中不属于 RdpArea 的部分（标题栏、DWM/WPF 边框等，单位 DIP）。</summary>
@@ -989,21 +979,32 @@ namespace ExHyperV.Views
                     AutoConnectLog.Write($"Console window recovered into work area: {_vm.VmName}; {target}; toolbar={_toolbarPosition}");
             }
             finally { _applyingWindowBounds = false; }
-            if (!_explicitResolutionSelected) QueueDisplayFit();
+            if (!_explicitResolution.HasValue) QueueDisplayFit();
         }
 
-        /// <summary>增强会话：用户结束拖动窗口（WM_EXITSIZEMOVE）后，把当前画面区像素协商给 VM（桌面跟随窗口尺寸）。</summary>
-        private bool TryGetDisplayTarget(out int px, out int py)
+        // Native RDP covers WPF hit testing. Only the edge occupied by the toolbar needs no inset.
+        private Thickness EnhancedResizeInsets => new(
+            _toolbarPosition == "Left" ? 0 : ConsoleResizeBorder,
+            _toolbarPosition == "Top" ? 0 : ConsoleResizeBorder,
+            _toolbarPosition == "Right" ? 0 : ConsoleResizeBorder,
+            _toolbarPosition == "Bottom" ? 0 : ConsoleResizeBorder);
+
+        private Size GetRdpContentSize(Thickness border) => new(
+            Math.Max(0, RdpArea.ActualWidth - border.Left - border.Right),
+            Math.Max(0, RdpArea.ActualHeight - border.Top - border.Bottom));
+
+        private bool TryGetEnhancedViewport(out int px, out int py)
         {
             px = py = 0;
+            if (WindowState == WindowState.Minimized) return false;
             var src = PresentationSource.FromVisual(this);
-            if (src?.CompositionTarget == null || RdpArea.ActualWidth <= 0 || RdpArea.ActualHeight <= 0) return false;
+            if (src?.CompositionTarget == null) return false;
             double dpiX = GetDpiScale(), dpiY = dpiX;   // Win32 取真实 DPI，避开 TransformToDevice 首帧滞后成 100%
-            // 全屏/最大化：画面占满 RdpArea、无可抓取边；普通窗口化：左右各留一条、底部留一条（顶部贴标题栏、无上边）。
+            // 最大化和全屏时铺满画面，普通窗口使用与原生承载区相同的可拖动边。
             bool filled = _vm.IsFullScreen || this.WindowState == WindowState.Maximized;
-            double bw = filled ? 0 : EnhancedResizeBorder;
-            px = (int)Math.Round((RdpArea.ActualWidth - 2 * bw) * dpiX);
-            py = (int)Math.Round((RdpArea.ActualHeight - bw) * dpiY);
+            var content = GetRdpContentSize(filled ? new Thickness(0) : EnhancedResizeInsets);
+            px = (int)Math.Floor(content.Width * dpiX);
+            py = (int)Math.Floor(content.Height * dpiY);
             return px >= 200 && py >= 200;
         }
 
@@ -1012,6 +1013,20 @@ namespace ExHyperV.Views
         {
             // CAD 按钮仅基本会话显示（增强会话 RDP 无法程序化发 SAS、按钮已隐藏）→ 这里只走基本会话的 WMI 硬件键盘。
             _ = VmInputService.SendCtrlAltDelAsync(_vm.VmId);
+        }
+
+        private void OnConsolePickerClick(object sender, RoutedEventArgs e)
+        {
+            // Keyboard/UIA activation also raises Click. Keep the overflow host alive
+            // while DropDownButton opens its nested menu; leaf actions still close it.
+            e.Handled = true;
+        }
+
+        private void OnConsoleToolbarIsVisibleChanged(object sender, DependencyPropertyChangedEventArgs e)
+        {
+            // Popups have their own HWND; explicitly close overflow when entering fullscreen.
+            if (sender is System.Windows.Controls.ToolBar toolbar && !toolbar.IsVisible)
+                toolbar.IsOverflowOpen = false;
         }
 
         // 标题栏虚拟机名称：文字会接住鼠标，需显式 DragMove 才能拖窗口（穿透在 ui:TitleBar 里拖不动，对齐 1.4.3）。
@@ -1047,7 +1062,7 @@ namespace ExHyperV.Views
             // 避免登录界面的固定分辨率或来宾拒绝请求后再次污染偏好。
             _rdpTornDown = true;
             _closing = true;            // 抑制断开后的自动重连
-            _displayResizeTimer.Stop();
+            ResetEnhancedResolution();
             RdpHost.ShutdownAndDispose();
         }
 
@@ -1058,12 +1073,12 @@ namespace ExHyperV.Views
             AutoConnectOptions.Saved -= OnConsoleSettingsSaved;
             _toolbarSettingsWatcher?.Dispose();
             _toolbarAppearanceTimer.Stop();
+            ResetEnhancedResolution();
             if (!_rdpTornDown) { _rdpTornDown = true; RdpHost.ShutdownAndDispose(); }
             _vm.SendCadRequested -= OnSendCadRequested;
             _vm.PropertyChanged -= OnViewModelPropertyChanged;
             _vm.Polled -= OnVmPolled;
             _vm.Dispose();
-            _displayResizeTimer.Stop();
             _displayResizeTimer.Tick -= OnDisplayResizeTick;
 
             // 延到 idle 再摘钩：兜住关闭 Invoke 排在 OnClosed 之后才跑的时序，之后解绑不泄漏本窗口。
@@ -1073,11 +1088,14 @@ namespace ExHyperV.Views
 
         // ── WndProc：WM_GETMINMAXINFO（全屏铺满整个显示器）+ WM_EXITSIZEMOVE（拖动结束 → 增强会话协商分辨率）──
         private const int WM_GETMINMAXINFO = 0x0024;
+        private const int WM_NCCALCSIZE = 0x0083;
         private const int WM_NCHITTEST = 0x0084;
         private const int HTCLIENT = 1;
         private const int HTCAPTION = 2;
-        private const int HTTOP = 12;
-        private const int TopResizeGrip = 10;   // 顶边缩放热区高度（物理像素）
+        private const int HTTOPLEFT = 13;
+        private const int HTTOPRIGHT = 14;
+        private const int HTBOTTOMLEFT = 16;
+        private const int HTBOTTOMRIGHT = 17;
         private const int WM_ENTERSIZEMOVE = 0x0231;
         private const int WM_EXITSIZEMOVE = 0x0232;
         private const int WM_DISPLAYCHANGE = 0x007E;
@@ -1122,7 +1140,6 @@ namespace ExHyperV.Views
             else if (msg == WM_ENTERSIZEMOVE)
             {
                 _userResizing = true;    // 用户开始移动或改大小：期间不在 SizeChanged 协商
-                _displayResizeTimer.Stop();
                 if (GetWindowRect(hwnd, out RECT startRect))
                 {
                     _moveSizeStartWidth = startRect.Right - startRect.Left;
@@ -1144,8 +1161,6 @@ namespace ExHyperV.Views
                         || endRect.Bottom - endRect.Top != _moveSizeStartHeight);
                 if (sizeChanged && _vm.IsEnhancedMode && !_vm.IsFullScreen)
                     QueueDisplayFit();   // 只有真的拖边改大小才协商；拖标题栏移动窗口不改变分辨率
-                else if (_autoFitDisplay && _displayResizeAttempts < MaximumDisplayResizeAttempts)
-                    StartDisplayResizeTimer();
                 _moveSizeStartWidth = _moveSizeStartHeight = 0;
             }
             return IntPtr.Zero;

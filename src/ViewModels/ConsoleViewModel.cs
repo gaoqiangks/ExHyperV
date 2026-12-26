@@ -21,7 +21,9 @@ namespace ExHyperV.ViewModels
 
         [ObservableProperty] private string _vmId;
         [ObservableProperty] private string _vmName;
-        [ObservableProperty] private bool _isRunning;
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(ShowSaveStateButton))]
+        private bool _isRunning;
         public int InitialEnhancedWidth { get; }
         public int InitialEnhancedHeight { get; }
         
@@ -33,9 +35,25 @@ namespace ExHyperV.ViewModels
         [NotifyCanExecuteChangedFor(nameof(PauseVmCommand))]
         [NotifyCanExecuteChangedFor(nameof(SaveVmCommand))]
         [NotifyCanExecuteChangedFor(nameof(TurnOffVmCommand))]
+        [NotifyCanExecuteChangedFor(nameof(PrimaryPowerCommand))]
         private bool _isBusy = false;
 
         public bool IsNotBusy => !IsBusy;
+
+        [ObservableProperty]
+        [NotifyPropertyChangedFor(nameof(PrimaryPowerIcon))]
+        [NotifyPropertyChangedFor(nameof(PrimaryPowerText))]
+        [NotifyPropertyChangedFor(nameof(ShowSaveStateButton))]
+        private bool _isSavePowerAction;
+
+        public bool ShowSaveStateButton => IsRunning && !IsSavePowerAction;
+
+        public Wpf.Ui.Controls.SymbolRegular PrimaryPowerIcon => IsSavePowerAction
+            ? Wpf.Ui.Controls.SymbolRegular.Save24 : Wpf.Ui.Controls.SymbolRegular.Power24;
+        public string PrimaryPowerText => IsSavePowerAction
+            ? Properties.Resources.ConsoleWindow_SaveState : Properties.Resources.ConsoleWindow_ShutDown;
+
+        private void RefreshPowerPreference() => IsSavePowerAction = SettingsService.GetConsolePowerAction() == "Save";
 
         public event EventHandler? SendCadRequested;
         /// <summary>每次状态轮询完成后触发（供消费方按 VM 运行状态同步连接，无需额外定时器）。</summary>
@@ -48,6 +66,8 @@ namespace ExHyperV.ViewModels
             VmName = vmName;
             _desktopScalePercent = EnhancedSessionDisplayOptions.Load().GetPercent(vmId);
             _supportsDesktopScale = !EnhancedSessionCredentials.IsConfigured(vmId);
+            RefreshPowerPreference();
+            SettingsService.ConsolePowerActionChanged += RefreshPowerPreference;
             // 打开控制台时优先用配置里保存的缩放档（语言中立："auto"→当前语言的适应窗口，百分比直用）；无/无效则保持默认 100%。
             var savedZoom = SettingsService.GetDefaultZoom();
             if (savedZoom == ZoomAutoToken) SelectedZoom = Properties.Resources.ConsoleWindow_ZoomAuto;
@@ -134,6 +154,9 @@ namespace ExHyperV.ViewModels
         }
 
         private bool CanExecutePowerAction() => !IsBusy;
+
+        [RelayCommand(CanExecute = nameof(CanExecutePowerAction))]
+        private async Task PrimaryPowerAsync() => await ExecutePowerActionAsync(IsSavePowerAction ? "Save" : "Stop");
 
         [RelayCommand(CanExecute = nameof(CanExecutePowerAction))]
         private async Task StartVmAsync() => await ExecutePowerActionAsync("Start");
@@ -348,6 +371,7 @@ namespace ExHyperV.ViewModels
         {
             EnhancedSessionDisplayOptions.Changed -= OnDesktopScaleSaved;
             _statusTimer?.Stop();
+            SettingsService.ConsolePowerActionChanged -= RefreshPowerPreference;
         }
     }
 }

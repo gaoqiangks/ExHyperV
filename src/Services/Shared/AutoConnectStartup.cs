@@ -68,7 +68,7 @@ internal static class AutoConnectStartup
         using var reservation = ConnectionPresence.TryReserveAutomatic();
         if (reservation == null)
         {
-            if (!options.OpenMainWhenConnected) { owner.Close(); return; }
+            if (!options.OpenMainWhenConnected) { owner.CloseWithoutTray(); return; }
             Log("A connection instance already exists; opening the management window.");
             owner.Title = "ExHyperV";
             owner.WindowState = WindowState.Normal;
@@ -82,10 +82,12 @@ internal static class AutoConnectStartup
         var consoles = new List<ConsoleWindow>();
         void CloseManagerIfReady()
         {
-            if (!finishedStarting || !connected || failed || !options.CloseMainAfterConnect || !owner.IsVisible || !consoles.Any(c => c.IsVisible)) return;
-            // Keep the main-window reference on a visible console after closing the manager.
-            System.Windows.Application.Current.MainWindow = consoles.First(c => c.IsVisible);
-            owner.Close();
+            if (!finishedStarting || !connected || failed || !options.CloseMainAfterConnect) return;
+            // A manager hidden in the tray still needs closing. Transfer ownership only once.
+            var app = Application.Current;
+            if (app.MainWindow != owner || consoles.FirstOrDefault(c => c.IsVisible) is not { } console) return;
+            app.MainWindow = console;
+            owner.CloseWithoutTray();
             Log("Main window closed; consoles remain open.");
         }
         foreach (var target in targets)
