@@ -15,6 +15,9 @@ public static class HostStartupPolicyText
     public static string OverrideHint => Chinese
         ? "此处保存每台虚拟机的启动偏好。全局“允许虚拟机随宿主机开机启动”关闭时，不会自动启动；重新开启后这些设置才生效。"
         : "These are this VM's saved startup preferences. They only take effect when the global Allow virtual machines to start with the host option is on.";
+    public static string SavedWhileBlocked => Chinese
+        ? $"启动偏好已保存。全局自动启动已关闭，在“设置”中开启“{Title}”后，此偏好才会生效。"
+        : $"Startup preference saved. To enable automatic startup, turn on “{Title}” in Settings.";
     public static string Loading => Chinese ? "正在读取全局启动设置…" : "Loading global startup settings…";
     public static string Applying => Chinese ? "正在应用到全部虚拟机…" : "Applying to all virtual machines…";
     public static string Allowed => Chinese ? "已允许：按每台虚拟机各自的自动启动设置执行。" : "Allowed: each VM follows its own automatic startup settings.";

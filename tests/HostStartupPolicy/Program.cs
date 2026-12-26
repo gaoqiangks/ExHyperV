@@ -39,6 +39,81 @@ internal static class Program
             await controller.SetAllowedAsync(true);
             Require(platform.Items[First] == requested);
         });
+        await Run("Always with zero delay can be saved while a blocked VM is shutting down", async () =>
+        {
+            var (controller, store, platform) = Create();
+            await controller.SetAllowedAsync(false);
+            var native = platform.Items[First];
+            platform.Writes.Clear();
+            platform.FailWrite = _ => true; // Hyper-V rejects configuration changes during shutdown.
+            var requested = new VmStartupPreference(First, 4, 0);
+            Require(await controller.SetPreferenceAsync(requested) == StartupPreferenceResult.SavedWhileBlocked);
+            Require(await controller.SetPreferenceAsync(requested) == StartupPreferenceResult.SavedWhileBlocked);
+            await controller.ReconcileAsync();
+            Require(!store.State.Allowed && await controller.GetPreferenceAsync(First) == requested);
+            Require(platform.Writes.Count == 0 && platform.Items[First] == native);
+            platform.FailWrite = null;
+            await controller.SetAllowedAsync(true);
+            Require(platform.Items[First] == requested);
+        });
+        await Run("a preference edit leaves unrelated VMs and their recovery records alone", async () =>
+        {
+            var (controller, store, platform) = Create();
+            await controller.SetAllowedAsync(false);
+            var otherSaved = store.State.Preferences[Second];
+            var external = new VmStartupPreference(Second, 4, 33);
+            platform.Items[Second] = external;
+            platform.FailWrite = p => p.VmId == Second;
+            platform.Writes.Clear();
+            platform.Reads.Clear();
+            var requested = new VmStartupPreference(First, 3, 9);
+            await controller.SetPreferenceAsync(requested);
+            Require(platform.Reads.SequenceEqual([First]));
+            Require(platform.Writes.Count == 0 && platform.Items[Second] == external);
+            Require(store.State.Preferences[Second] == otherSaved && store.State.Preferences[First] == requested);
+            await MustThrow(() => controller.ReconcileAsync());
+            Require(store.State.Preferences[Second] == external);
+        });
+        await Run("a blocked edit suppresses actual drift even when the requested action is None", async () =>
+        {
+            var (controller, store, platform) = Create();
+            await controller.SetAllowedAsync(false);
+            var external = new VmStartupPreference(First, 3, 41);
+            platform.Items[First] = external;
+            var requested = new VmStartupPreference(First, 2, 0);
+            platform.IgnoreWrites = true;
+            await MustThrow(() => controller.SetPreferenceAsync(requested));
+            Require(store.State.Preferences[First] == external);
+            platform.IgnoreWrites = false;
+            await controller.SetPreferenceAsync(requested);
+            Require(platform.Items[First] == new VmStartupPreference(First, 2, 41));
+            Require(store.State.Preferences[First] == requested);
+            await controller.SetAllowedAsync(true);
+            Require(platform.Items[First] == requested);
+        });
+        await Run("a failed blocked preference save leaves the previous value recoverable", async () =>
+        {
+            var (controller, store, platform) = Create();
+            await controller.SetAllowedAsync(false);
+            var previous = store.State.Preferences[First];
+            store.FailSave = _ => true;
+            platform.Writes.Clear();
+            await MustThrow(() => controller.SetPreferenceAsync(new(First, 4, 0)));
+            Require(await controller.GetPreferenceAsync(First) == previous && platform.Writes.Count == 0);
+            store.FailSave = null;
+            await MustThrow(() => controller.SetPreferenceAsync(new(Third, 4, 0)));
+        });
+        await Run("restoring and reapplying skip unchanged native settings", async () =>
+        {
+            var (controller, store, platform) = Create();
+            platform.Items[Second] = new(Second, 2, 10);
+            platform.FailWrite = p => p.VmId == Second;
+            await controller.SetAllowedAsync(false);
+            await controller.SetAllowedAsync(true);
+            await controller.SetPreferenceAsync(platform.Items[Second]);
+            Require(store.State.Allowed && platform.Items[First].Action == 4);
+            Require(platform.Writes.All(p => p.VmId == First));
+        });
         await Run("new and externally edited VMs are captured and blocked by GUID", async () =>
         {
             var (controller, store, platform) = Create();
@@ -173,7 +248,7 @@ internal static class Program
         {
             var (controller, store, platform) = Create();
             var requested = new VmStartupPreference(First, 2, 17);
-            await controller.SetPreferenceAsync(requested);
+            Require(await controller.SetPreferenceAsync(requested) == StartupPreferenceResult.Applied);
             Require(await controller.GetPreferenceAsync(First) == requested && store.Saves == 0);
             await MustThrow(() => controller.SetPreferenceAsync(new(Third, 3, 0)));
             await MustThrow(() => controller.SetPreferenceAsync(new(First, 1, 0)));
@@ -228,11 +303,17 @@ internal static class Program
     private sealed class MemoryPlatform : IVmStartupPolicyPlatform
     {
         public Dictionary<Guid, VmStartupPreference> Items { get; } = [];
+        public List<Guid?> Reads { get; } = [];
         public List<VmStartupPreference> Writes { get; } = [];
         public Action<VmStartupPreference>? BeforeWrite { get; set; }
         public Func<VmStartupPreference, bool>? FailWrite { get; set; }
         public bool IgnoreWrites { get; set; }
-        public Task<IReadOnlyList<VmStartupPreference>> ReadAsync() => Task.FromResult<IReadOnlyList<VmStartupPreference>>(Items.Values.ToArray());
+        public Task<IReadOnlyList<VmStartupPreference>> ReadAsync(Guid? vmId = null)
+        {
+            Reads.Add(vmId);
+            return Task.FromResult<IReadOnlyList<VmStartupPreference>>(
+                Items.Values.Where(p => vmId == null || p.VmId == vmId).ToArray());
+        }
         public Task WriteAsync(VmStartupPreference preference)
         {
             BeforeWrite?.Invoke(preference);

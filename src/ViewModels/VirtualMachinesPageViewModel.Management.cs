@@ -134,7 +134,14 @@ public partial class VirtualMachinesPageViewModel
         finally { if (generation == _managementLoadGeneration) IsLoadingVmManagement = false; }
     }
 
-    private async Task<bool> SaveVmManagementAsync(Func<Guid, Task<ApiResponse>> save)
+    private Task<bool> SaveVmManagementAsync(Func<Guid, Task<ApiResponse>> save) =>
+        SaveVmManagementAsync(async id =>
+        {
+            var response = await save(id);
+            return response.Success ? ApiResponse<string>.Ok(VmManagementText.Saved) : ApiResponse<string>.Fail(response.Error);
+        });
+
+    private async Task<bool> SaveVmManagementAsync(Func<Guid, Task<ApiResponse<string>>> save)
     {
         if (!CanEditVmManagement) return false;
         Guid id = SelectedVm.Id;
@@ -149,7 +156,7 @@ public partial class VirtualMachinesPageViewModel
                 ShowError(ManagementError);
                 return false;
             }
-            ShowSuccess(VmManagementText.Saved);
+            ShowSuccess(response.Data ?? VmManagementText.Saved);
             return true;
         }
         catch (Exception ex) { ManagementError = FriendlyError.CleanLines(ex.Message); ShowError(ManagementError); return false; }

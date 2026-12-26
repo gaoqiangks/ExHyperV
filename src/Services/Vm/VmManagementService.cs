@@ -60,15 +60,16 @@ public static class VmManagementService
     private static int ReadDelay(string? value) => string.IsNullOrEmpty(value) ? 0
         : checked((int)ManagementDateTimeConverter.ToTimeSpan(value).TotalSeconds);
 
-    public static async Task<ApiResponse> SetAutomaticStartAsync(Guid vmId, ushort action, int delaySeconds)
+    public static async Task<ApiResponse<string>> SetAutomaticStartAsync(Guid vmId, ushort action, int delaySeconds)
     {
-        if (action is not (2 or 3 or 4) || delaySeconds < 0) return ApiResponse.Fail(VmManagementText.InvalidStart);
+        if (action is not (2 or 3 or 4) || delaySeconds < 0) return ApiResponse<string>.Fail(VmManagementText.InvalidStart);
         try
         {
-            await HostStartupPolicyService.SetPreferenceAsync(new(vmId, action, delaySeconds));
-            return ApiResponse.Ok();
+            var result = await HostStartupPolicyService.SetPreferenceAsync(new(vmId, action, delaySeconds));
+            return ApiResponse<string>.Ok(result == StartupPreferenceResult.SavedWhileBlocked && action != 2
+                ? HostStartupPolicyText.SavedWhileBlocked : VmManagementText.Saved);
         }
-        catch (Exception ex) { return ApiResponse.Fail(ex.Message); }
+        catch (Exception ex) { return ApiResponse<string>.Fail(ex.Message); }
     }
 
     public static async Task<ApiResponse> SetAutomaticStopAsync(Guid vmId, ushort action)

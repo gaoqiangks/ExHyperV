@@ -2,6 +2,8 @@ namespace ExHyperV.Services;
 
 public sealed record VmStartupPreference(Guid VmId, ushort Action, int DelaySeconds);
 
+public enum StartupPreferenceResult { Applied, SavedWhileBlocked }
+
 public sealed class HostStartupPolicyState
 {
     public bool Allowed { get; set; } = true;
@@ -16,7 +18,7 @@ public interface IHostStartupPolicyStore
 
 public interface IVmStartupPolicyPlatform
 {
-    Task<IReadOnlyList<VmStartupPreference>> ReadAsync();
+    Task<IReadOnlyList<VmStartupPreference>> ReadAsync(Guid? vmId = null);
     Task WriteAsync(VmStartupPreference preference);
 }
 
@@ -35,7 +37,7 @@ public sealed class HostStartupPolicyController(IHostStartupPolicyStore store, I
     {
         var state = Load();
         if (!state.Allowed && state.Preferences.TryGetValue(id, out var saved)) return saved;
-        return (await ReadPlatformAsync()).GetValueOrDefault(id);
+        return (await ReadPlatformAsync(id)).GetValueOrDefault(id);
     }
 
     public async Task SetAllowedAsync(bool allowed)
@@ -58,8 +60,9 @@ public sealed class HostStartupPolicyController(IHostStartupPolicyStore store, I
 
         try
         {
-            foreach (var id in current.Keys)
-                await platform.WriteAsync(state.Preferences[id]);
+            foreach (var (id, native) in current)
+                if (native != state.Preferences[id])
+                    await platform.WriteAsync(state.Preferences[id]);
             var restored = await ReadPlatformAsync();
             foreach (var (id, actual) in restored)
             {
@@ -108,13 +111,18 @@ public sealed class HostStartupPolicyController(IHostStartupPolicyStore store, I
     {
         var state = Load();
         if (state.Allowed) return;
-        var current = await ReadPlatformAsync();
-        if (!current.TryGetValue(id, out var preference))
-            throw new InvalidOperationException($"Virtual machine {id} no longer exists.");
+        await EnsureBlockedAsync(state, await ReadVmAsync(id));
+    }
 
-        // Creation/import owns just this VM. An unrelated VM that cannot be
-        // modified must not turn an otherwise successful operation into failure.
-        // Do not prune other recovery records from this targeted path.
+    private async Task<VmStartupPreference> ReadVmAsync(Guid id) =>
+        (await ReadPlatformAsync(id)).GetValueOrDefault(id)
+            ?? throw new InvalidOperationException($"Virtual machine {id} no longer exists.");
+
+    private async Task EnsureBlockedAsync(HostStartupPolicyState state, VmStartupPreference preference)
+    {
+        // Preserve the actual recovery value before suppressing an external
+        // change. A targeted operation must never prune other recovery records.
+        var id = preference.VmId;
         if (!state.Preferences.TryGetValue(id, out var saved)
             || (preference.Action != NoAutomaticStart && saved != preference))
         {
@@ -122,37 +130,35 @@ public sealed class HostStartupPolicyController(IHostStartupPolicyStore store, I
             Save(state);
         }
 
+        if (preference.Action == NoAutomaticStart) return;
         var expected = preference with { Action = NoAutomaticStart };
-        if (preference.Action != NoAutomaticStart) await platform.WriteAsync(expected);
-        var verified = await ReadPlatformAsync();
-        if (!verified.TryGetValue(id, out var actual) || actual != expected)
+        await platform.WriteAsync(expected);
+        if (await ReadVmAsync(id) != expected)
             throw new InvalidOperationException($"Hyper-V did not block automatic start for {id}.");
     }
 
-    public async Task SetPreferenceAsync(VmStartupPreference preference)
+    public async Task<StartupPreferenceResult> SetPreferenceAsync(VmStartupPreference preference)
     {
         Validate(preference);
         var state = Load();
-        var current = await ReadPlatformAsync();
-        if (!current.ContainsKey(preference.VmId))
-            throw new InvalidOperationException($"Virtual machine {preference.VmId} no longer exists.");
+        var native = await ReadVmAsync(preference.VmId);
 
         if (state.Allowed)
         {
+            if (native == preference) return StartupPreferenceResult.Applied;
             await platform.WriteAsync(preference);
-            var actual = await ReadPlatformAsync();
-            if (!actual.TryGetValue(preference.VmId, out var updated) || updated != preference)
+            if (await ReadVmAsync(preference.VmId) != preference)
                 throw new InvalidOperationException($"Hyper-V did not save automatic-start settings for {preference.VmId}.");
-            return;
+            return StartupPreferenceResult.Applied;
         }
 
-        CapturePreferences(state, current);
+        // The requested action and delay only take effect on release. Hyper-V
+        // rejects even redundant writes while a VM is shutting down.
+        if (native.Action != NoAutomaticStart)
+            await EnsureBlockedAsync(state, native);
         state.Preferences[preference.VmId] = preference;
         Save(state);
-        // Suppress all VMs here as well, so an independently changed VM is not
-        // accidentally left enabled when saving another VM's preference.
-        current[preference.VmId] = preference;
-        await SuppressAndVerifyAsync(current);
+        return StartupPreferenceResult.SavedWhileBlocked;
     }
 
     private async Task SuppressAndVerifyAsync(Dictionary<Guid, VmStartupPreference> current)
@@ -212,10 +218,10 @@ public sealed class HostStartupPolicyController(IHostStartupPolicyStore store, I
         Preferences = new Dictionary<Guid, VmStartupPreference>(state.Preferences)
     };
 
-    private async Task<Dictionary<Guid, VmStartupPreference>> ReadPlatformAsync()
+    private async Task<Dictionary<Guid, VmStartupPreference>> ReadPlatformAsync(Guid? vmId = null)
     {
         var result = new Dictionary<Guid, VmStartupPreference>();
-        foreach (var preference in await platform.ReadAsync())
+        foreach (var preference in await platform.ReadAsync(vmId))
         {
             Validate(preference);
             if (!result.TryAdd(preference.VmId, preference))

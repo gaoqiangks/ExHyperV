@@ -26,8 +26,8 @@ public static class HostStartupPolicyService
     public static Task<VmStartupPreference?> GetPreferenceAsync(Guid vmId) =>
         LockedAsync(() => Controller.GetPreferenceAsync(vmId));
 
-    public static Task SetPreferenceAsync(VmStartupPreference preference) =>
-        LockedAsync(async () => { await Controller.SetPreferenceAsync(preference); return true; });
+    public static Task<StartupPreferenceResult> SetPreferenceAsync(VmStartupPreference preference) =>
+        LockedAsync(() => Controller.SetPreferenceAsync(preference));
 
     public static Task ReconcileAsync() =>
         LockedAsync(async () => { await Controller.ReconcileAsync(); return true; });
@@ -130,11 +130,12 @@ public static class HostStartupPolicyService
     {
         private sealed record ReadResult(VmStartupPreference? Preference, string? Error);
 
-        public async Task<IReadOnlyList<VmStartupPreference>> ReadAsync()
+        public async Task<IReadOnlyList<VmStartupPreference>> ReadAsync(Guid? vmId = null)
         {
+            string filter = vmId.HasValue ? $" AND VirtualSystemIdentifier = '{vmId.Value}'" : "";
             var result = await WmiApi.QueryAsync(
                 "SELECT VirtualSystemIdentifier, AutomaticStartupAction, AutomaticStartupActionDelay FROM Msvm_VirtualSystemSettingData " +
-                "WHERE VirtualSystemType = 'Microsoft:Hyper-V:System:Realized'",
+                "WHERE VirtualSystemType = 'Microsoft:Hyper-V:System:Realized'" + filter,
                 obj =>
                 {
                     // QueryAsync intentionally skips mapper exceptions for most
