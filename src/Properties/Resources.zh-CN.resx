@@ -1500,6 +1500,12 @@
   <data name="HostPage_AdvancedTab" xml:space="preserve">
     <value>高级</value>
   </data>
+  <data name="HostPage_AutoConnectTitle" xml:space="preserve">
+    <value>自动连接窗口与登录设置</value>
+  </data>
+  <data name="HostPage_AutoConnectHint" xml:space="preserve">
+    <value>设置自动连接时是否启动虚拟机、连接窗口的显示方式和自动登录选项。</value>
+  </data>
   <data name="Menu_Runtime" xml:space="preserve">
     <value>运行环境</value>
   </data>

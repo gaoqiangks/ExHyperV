@@ -94,14 +94,13 @@ internal static class AutoConnectStartup
         {
             string name = target.Name;
             Log($"Starting auto-connect: {name}; VM management selection.");
-            owner.Title = $"ExHyperV — 正在等待 {name} 启动";
+            owner.Title = $"ExHyperV — 正在连接 {name}";
             try
             {
                 var timeout = Stopwatch.StartNew();
                 VmStatus? status = null;
                 bool startRequested = false;
-                bool skippedByHostPolicy = false;
-                bool missingVm = false;
+                bool skipTarget = false;
                 var lookupTarget = target;
                 double? runningSince = null;
                 while (timeout.Elapsed < TimeSpan.FromMinutes(5))
@@ -112,18 +111,26 @@ internal static class AutoConnectStartup
                         Log($"VM no longer exists; skipping automatic connection: {name}; {lookupTarget.Id}");
                         if (flag >= 0) throw new InvalidOperationException($"找不到虚拟机 {name}，它可能已被删除。请检查虚拟机名称。");
                         AutoConnectOptions.ForgetMissingTarget(target);
-                        missingVm = true;
+                        skipTarget = true;
                         break;
                     }
                     // Resolve legacy name-only targets once, then follow that exact VM
                     // even if it is renamed or another VM takes over the old name.
                     lookupTarget = AutoConnectTargetIdentity.Bind(lookupTarget, status.Id, status.Name);
                     name = status.Name;
-                    if ((status.State is 3 or 6 or 32769 or 32779 or 32783) && !startRequested)
+                    // Recheck on every poll in case a running VM stops while its session is loading.
+                    var action = options.GetStartupAction(status.State, startRequested);
+                    if (action == AutoConnectAction.Skip)
+                    {
+                        Log($"Skipping {name}: VM is not running (state={status.State}); automatic start is disabled.");
+                        skipTarget = true;
+                        break;
+                    }
+                    if (action == AutoConnectAction.Start)
                     {
                         if (!await HostStartupPolicyService.GetAllowedAsync())
                         {
-                            skippedByHostPolicy = true;
+                            skipTarget = true;
                             Log("Host startup policy blocks automatic start; skipping the stopped/saved VM.");
                             break;
                         }
@@ -132,7 +139,7 @@ internal static class AutoConnectStartup
                         var result = await VmPowerService.ExecuteControlActionAsync(name, "Start");
                         if (!result.Success) throw new InvalidOperationException(result.Error);
                     }
-                    if (status.State == 2)
+                    if (action == AutoConnectAction.Connect)
                     {
                         runningSince ??= timeout.Elapsed.TotalSeconds;
                         // Prefer guest enhanced-session readiness, but keep basic console usable
@@ -143,7 +150,7 @@ internal static class AutoConnectStartup
                     else runningSince = null;
                     await Task.Delay(2000);
                 }
-                if (skippedByHostPolicy || missingVm) continue;
+                if (skipTarget) continue;
                 if (status?.State != 2)
                     throw new TimeoutException($"等待 {name} 启动超过 5 分钟。请检查 Hyper-V 管理器。虚拟机不会被强制关机或重置。");
                 Log($"VM running: {status.Id}; enhanced session state={status.Enhanced}.");

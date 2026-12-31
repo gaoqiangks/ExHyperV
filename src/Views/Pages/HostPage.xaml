@@ -5,6 +5,8 @@
     xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
     xmlns:converters="clr-namespace:ExHyperV.Converters"
     xmlns:properties="clr-namespace:ExHyperV.Properties"
+    xmlns:models="clr-namespace:ExHyperV.Models"
+    xmlns:services="clr-namespace:ExHyperV.Services"
     Title="HostPage">
 
     <Page.Resources>
@@ -415,7 +417,57 @@
 
                 <TabItem Header="{x:Static properties:Resources.HostPage_AdvancedTab}"
                          Style="{StaticResource HostPageTabItemStyle}">
-                    <StackPanel Margin="0,16,0,16">
+                    <StackPanel Margin="0,16,0,16" Loaded="OnAdvancedLoaded">
+
+                <ui:CardControl Margin="0,0,0,8" Padding="12">
+                    <ui:CardControl.Icon>
+                        <ui:SymbolIcon FontSize="22" Symbol="Remote20"/>
+                    </ui:CardControl.Icon>
+                    <ui:CardControl.Header>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="{x:Static properties:Resources.HostPage_AutoConnectTitle}" FontSize="14" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorPrimaryBrush}"/>
+                            <TextBlock Text="{x:Static properties:Resources.HostPage_AutoConnectHint}" FontSize="12" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:Button Content="{x:Static properties:Resources.Settings}" MinWidth="72" Click="OpenAutoConnectSettings"
+                               AutomationProperties.Name="{x:Static properties:Resources.HostPage_AutoConnectTitle}"/>
+                </ui:CardControl>
+
+                <ui:CardControl Margin="0,0,0,8" Padding="12">
+                    <ui:CardControl.Icon>
+                        <ui:SymbolIcon FontSize="22" Symbol="Desktop24"/>
+                    </ui:CardControl.Icon>
+                    <ui:CardControl.Header>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="{x:Static models:DesktopScaleText.Title}" FontSize="14" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorPrimaryBrush}"/>
+                            <TextBlock Text="{x:Static models:DesktopScaleText.Description}" FontSize="12" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <ui:Button Content="{x:Static properties:Resources.Settings}" MinWidth="72" Click="OpenEnhancedSessionDisplaySettings"
+                               AutomationProperties.Name="{x:Static models:DesktopScaleText.Title}"/>
+                </ui:CardControl>
+
+                <ui:CardControl Margin="0,0,0,8" Padding="12">
+                    <ui:CardControl.Icon>
+                        <ui:SymbolIcon FontSize="22" Symbol="Power24"/>
+                    </ui:CardControl.Icon>
+                    <ui:CardControl.Header>
+                        <StackPanel Margin="0,0,12,0">
+                            <TextBlock Text="{x:Static services:HostStartupPolicyText.Title}" FontSize="14" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorPrimaryBrush}"/>
+                            <TextBlock Text="{x:Static services:HostStartupPolicyText.Hint}" FontSize="12" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="{x:Static services:HostStartupPolicyText.ExternalChanges}" FontSize="12" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="{Binding HostStartupPolicyStatus}" FontSize="12" Margin="0,4,0,0" TextWrapping="Wrap" Foreground="{ui:ThemeResource TextFillColorPrimaryBrush}"/>
+                        </StackPanel>
+                    </ui:CardControl.Header>
+                    <StackPanel Orientation="Horizontal">
+                        <ui:Button Content="{x:Static services:HostStartupPolicyText.Reapply}" Margin="0,0,16,0"
+                                   Command="{Binding ReapplyHostStartupPolicyCommand}"
+                                   IsEnabled="{Binding IsHostStartupPolicyBusy, Converter={StaticResource InverseBooleanConverter}}"/>
+                        <ui:ToggleSwitch IsChecked="{Binding AllowVmHostBootStartup, Mode=TwoWay}"
+                                         IsEnabled="{Binding CanEditHostStartupPolicy}"
+                                         AutomationProperties.Name="{x:Static services:HostStartupPolicyText.Title}"/>
+                    </StackPanel>
+                </ui:CardControl>
 
                 <!-- PCIe 策略 -->
                 <ui:CardControl Margin="0,0,0,8" Padding="12">

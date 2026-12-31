@@ -12,6 +12,55 @@ internal static class Program
     {
         try
         {
+            Run("new, legacy and malformed settings never opt in to starting VMs", () =>
+            {
+                Require(!new AutoConnectOptions().StartVmOnAutoConnect, "New settings must default to running VMs only.");
+                var legacy = AutoConnectOptions.Parse("""{"Enabled":true,"VmName":"Legacy VM"}""");
+                Require(!legacy.StartVmOnAutoConnect && legacy.StartupTargets().Single().Name == "Legacy VM",
+                    "Legacy auto-connect must keep its target without granting permission to start it.");
+                foreach (string value in new[] { "null", "1", "\"true\"", "{}", "[]" })
+                {
+                    var settings = AutoConnectOptions.Parse($$"""{"StartVmOnAutoConnect":{{value}},"VirtualMachines":[{"Name":"Selected","Enabled":true}]}""");
+                    Require(!settings.StartVmOnAutoConnect && settings.StartupTargets().Single().Name == "Selected",
+                        $"Invalid value {value} must not start a VM or discard the selection.");
+                }
+            });
+            Run("toggling automatic startup preserves selected and unselected VMs", () =>
+            {
+                var settings = AutoConnectOptions.Parse("""{"VirtualMachines":[{"Name":"Selected","Enabled":true},{"Name":"Manual","Enabled":false}]}""");
+                Require(!settings.StartVmOnAutoConnect, "Existing VM selections must not imply automatic startup.");
+                foreach (bool enabled in new[] { true, false })
+                {
+                    settings.StartVmOnAutoConnect = enabled;
+                    settings = RoundTrip(settings);
+                    Require(settings.StartVmOnAutoConnect == enabled, "Automatic startup preference did not round-trip.");
+                    Require(settings.VirtualMachines is { Count: 2 } && settings.StartupTargets().Single().Name == "Selected",
+                        "Changing automatic startup changed the VM selection.");
+                }
+            });
+            Run("running-only mode skips every non-running state without waiting", () =>
+            {
+                var settings = new AutoConnectOptions();
+                for (int state = 0; state <= ushort.MaxValue; state++)
+                {
+                    var expected = state == 2 ? AutoConnectAction.Connect : AutoConnectAction.Skip;
+                    if (settings.GetStartupAction((ushort)state, startRequested: false) != expected)
+                        throw new InvalidOperationException($"Expected {expected} for state {state}.");
+                }
+            });
+            Run("opt-in mode requests at most one start and waits for running", () =>
+            {
+                var settings = AutoConnectOptions.Parse("""{"StartVmOnAutoConnect":true}""");
+                foreach (ushort state in new ushort[] { 3, 6, 32769, 32779, 32783 })
+                {
+                    Require(settings.GetStartupAction(state, false) == AutoConnectAction.Start, $"Expected start for state {state}.");
+                    Require(settings.GetStartupAction(state, true) == AutoConnectAction.Wait, $"Repeated start for state {state}.");
+                }
+                foreach (ushort state in new ushort[] { 0, 4, 9, 10, 32768, 32770 })
+                    Require(settings.GetStartupAction(state, false) == AutoConnectAction.Wait, $"Expected wait for state {state}.");
+                Require(settings.GetStartupAction(2, false) == AutoConnectAction.Connect
+                    && settings.GetStartupAction(2, true) == AutoConnectAction.Connect, "A running VM should always connect.");
+            });
             Run("GUID lookup never falls back to a reused display name", () =>
             {
                 foreach (string id in new[] { Removed.ToString("D").ToUpperInvariant(), Removed.ToString("B"), Removed.ToString("N") })

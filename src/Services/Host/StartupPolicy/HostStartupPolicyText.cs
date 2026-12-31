@@ -16,8 +16,8 @@ public static class HostStartupPolicyText
         ? "此处保存每台虚拟机的启动偏好。全局“允许虚拟机随宿主机开机启动”关闭时，不会自动启动；重新开启后这些设置才生效。"
         : "These are this VM's saved startup preferences. They only take effect when the global Allow virtual machines to start with the host option is on.";
     public static string SavedWhileBlocked => Chinese
-        ? $"启动偏好已保存。全局自动启动已关闭，在“设置”中开启“{Title}”后，此偏好才会生效。"
-        : $"Startup preference saved. To enable automatic startup, turn on “{Title}” in Settings.";
+        ? $"启动偏好已保存。全局自动启动已关闭，在“环境与设定 → 高级”中开启“{Title}”后，此偏好才会生效。"
+        : $"Startup preference saved. To enable automatic startup, turn on “{Title}” under Env & Settings → Advanced.";
     public static string Loading => Chinese ? "正在读取全局启动设置…" : "Loading global startup settings…";
     public static string Applying => Chinese ? "正在应用到全部虚拟机…" : "Applying to all virtual machines…";
     public static string Allowed => Chinese ? "已允许：按每台虚拟机各自的自动启动设置执行。" : "Allowed: each VM follows its own automatic startup settings.";
@@ -26,6 +26,6 @@ public static class HostStartupPolicyText
     public static string ApplyFailed => Chinese ? "未能完整应用，部分虚拟机可能尚未受此设置控制。请点击“重新应用”重试。" : "The policy was not fully applied; some VMs may not be controlled yet. Choose Reapply to retry.";
     public static string Reapply => Chinese ? "重新应用" : "Reapply";
     public static string ImportWarning => Chinese
-        ? "导入已完成，但未能应用全局启动策略。请在设置中重新应用，确认成功后再重启宿主机。"
-        : "Import completed, but the global startup policy could not be applied. Reapply it in Settings before restarting the host.";
+        ? "导入已完成，但未能应用全局启动策略。请在“环境与设定 → 高级”中重新应用，确认成功后再重启宿主机。"
+        : "Import completed, but the global startup policy could not be applied. Reapply it under Env & Settings → Advanced before restarting the host.";
 }

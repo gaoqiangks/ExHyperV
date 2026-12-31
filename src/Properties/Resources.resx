@@ -1500,6 +1500,12 @@ The existing NAT switch is: '{0}'</value>
   <data name="HostPage_AdvancedTab" xml:space="preserve">
     <value>Advanced</value>
   </data>
+  <data name="HostPage_AutoConnectTitle" xml:space="preserve">
+    <value>Automatic connection window and sign-in settings</value>
+  </data>
+  <data name="HostPage_AutoConnectHint" xml:space="preserve">
+    <value>Configure automatic startup, console windows and sign-in when ExHyperV connects.</value>
+  </data>
   <data name="Menu_Runtime" xml:space="preserve">
     <value>Runtime Environment</value>
   </data>

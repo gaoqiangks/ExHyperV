@@ -3876,6 +3876,18 @@ namespace ExHyperV.Properties {
                 return ResourceManager.GetString("HostPage_AdvancedTab", resourceCulture);
             }
         }
+
+        public static string HostPage_AutoConnectTitle {
+            get {
+                return ResourceManager.GetString("HostPage_AutoConnectTitle", resourceCulture);
+            }
+        }
+
+        public static string HostPage_AutoConnectHint {
+            get {
+                return ResourceManager.GetString("HostPage_AutoConnectHint", resourceCulture);
+            }
+        }
         
         /// <summary>
         ///   查找类似 Expose MSR 的本地化字符串。

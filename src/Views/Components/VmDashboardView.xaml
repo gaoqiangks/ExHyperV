@@ -31,7 +31,7 @@
                 <StackPanel>
                     <CheckBox Content="启动 ExHyperV 时自动连接该虚拟机"
                               IsChecked="{Binding SelectedVm.AutoConnectOnStartup, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
-                    <TextBlock Text="修改后立即保存，下次启动生效。已有连接窗口时，再次启动会打开管理界面。"
+                    <TextBlock Text="修改后立即保存，下次启动生效。默认只连接正在运行的虚拟机。可在“环境与设定 → 高级 → 自动连接窗口与登录设置”中允许自动启动或恢复。"
                                TextWrapping="Wrap" FontSize="12" Opacity="0.65" Margin="0,8,0,0"/>
                 </StackPanel>
             </ui:Card>

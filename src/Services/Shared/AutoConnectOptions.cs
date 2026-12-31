@@ -2,6 +2,8 @@ using System.IO;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 namespace ExHyperV.Services;
+internal enum AutoConnectAction { Skip, Wait, Start, Connect }
+
 internal sealed class StartupVmOption
 {
     public string Id { get; set; } = "";
@@ -30,6 +32,8 @@ internal static class AutoConnectTargetIdentity
 internal sealed class AutoConnectOptions
 {
     public bool Enabled { get; set; }
+    // Absence in older settings must never grant permission to power on a VM.
+    public bool StartVmOnAutoConnect { get; set; }
     public bool OpenMainWhenConnected { get; set; } = true;
     public bool PreferEnhancedSession { get; set; } = true;
     public bool RedirectClipboard { get; set; } = true;
@@ -58,6 +62,8 @@ internal sealed class AutoConnectOptions
     internal static AutoConnectOptions Parse(string json)
     {
         if (JsonNode.Parse(json) is not JsonObject root) return new();
+        root[nameof(StartVmOnAutoConnect)] = root[nameof(StartVmOnAutoConnect)] is JsonValue start
+            && start.TryGetValue<bool>(out bool allowStart) && allowStart;
         string position = "Left";
         if (root.TryGetPropertyValue(nameof(ConsoleToolbarPosition), out var positionNode))
         {
@@ -102,6 +108,14 @@ internal sealed class AutoConnectOptions
         return true;
     }
     private static bool IsValidToolbarPosition(string? position) => position is "Top" or "Left" or "Right" or "Bottom";
+    internal AutoConnectAction GetStartupAction(ushort state, bool startRequested) => state switch
+    {
+        2 => AutoConnectAction.Connect,
+        _ when !StartVmOnAutoConnect => AutoConnectAction.Skip,
+        3 or 6 or 32769 or 32779 or 32783 when !startRequested => AutoConnectAction.Start,
+        _ => AutoConnectAction.Wait
+    };
+
     public List<StartupVmOption> StartupTargets()
     {
         if (VirtualMachines != null) return VirtualMachines.Where(v => v.Enabled).ToList();

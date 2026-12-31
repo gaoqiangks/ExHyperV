@@ -13,13 +13,20 @@ internal sealed class AutoConnectSettingsWindow : Window
 {
     public AutoConnectSettingsWindow()
     {
-        Title = "自动连接窗口与登录设置"; Width = 560; Height = 650;
+        Title = Properties.Resources.HostPage_AutoConnectTitle; Width = 560; Height = 650;
         Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromRgb(32,32,32));
         Foreground = System.Windows.Media.Brushes.White;
         WindowStartupLocation = WindowStartupLocation.CenterOwner; ResizeMode = ResizeMode.CanResize;
         var o = AutoConnectOptions.Load();
         var panel = new StackPanel { Margin = new Thickness(22) };
         panel.Children.Add(new TextBlock { Text = "请在虚拟机管理界面中，为每台虚拟机勾选启动时自动连接。", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,16) });
+        var startVm = new CheckBox { Content = "自动连接时允许启动或恢复虚拟机", IsChecked = o.StartVmOnAutoConnect, Margin = new Thickness(0,0,0,4) };
+        panel.Children.Add(startVm);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "默认只连接正在运行的虚拟机。勾选后，ExHyperV 也会启动已关机的虚拟机或恢复已保存的虚拟机。此操作还需开启“允许虚拟机随宿主机开机启动”。",
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,0,0,16)
+        });
         var existing = new CheckBox { Content = "已有虚拟机连接时，再次启动打开管理主界面", IsChecked = o.OpenMainWhenConnected, Margin = new Thickness(0,0,0,12) }; panel.Children.Add(existing);
         var vmPage = new CheckBox { Content = "主界面默认打开虚拟机管理", IsChecked = o.DefaultVmManagementPage, Margin = new Thickness(0,0,0,12) }; panel.Children.Add(vmPage);
         var enhanced = new CheckBox { Content = "每次连接优先使用增强会话", IsChecked = o.PreferEnhancedSession, Margin = new Thickness(0,0,0,12) }; panel.Children.Add(enhanced);
@@ -111,6 +118,7 @@ internal sealed class AutoConnectSettingsWindow : Window
                 if (customBackground.IsChecked == true && string.IsNullOrWhiteSpace(colorText.Text))
                     throw new ArgumentException("请输入控制栏背景色，或关闭自定义背景色以跟随主题。");
                 var current = AutoConnectOptions.Load();
+                current.StartVmOnAutoConnect = startVm.IsChecked == true;
                 current.DefaultVmManagementPage = vmPage.IsChecked == true;
                 current.OpenMainWhenConnected = existing.IsChecked == true;
                 current.PreferEnhancedSession = enhanced.IsChecked == true;
